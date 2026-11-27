@@ -56,4 +56,21 @@ from cvjuste.core.export import export_docx, export_pdf  # noqa: E402
 export_docx(r.cv, out / "cv.docx")
 export_pdf(r.cv, out / "cv.pdf")
 assert read_document(out / "cv.pdf").text
+shots = os.environ.get("CAPTURES")
+if shots:
+    Path(shots).mkdir(parents=True, exist_ok=True)
+    w.resize(1280, 800)
+    for i in range(w.tabs.count()):
+        w.tabs.setCurrentIndex(i)
+        for _ in range(5):
+            app.processEvents()
+        w.grab().save(str(Path(shots) / f"page_{i}.png"))
+    w.tabs.setCurrentIndex(3)
+    w.result_tabs.setCurrentIndex(1)
+    app.processEvents()
+    w.grab().save(str(Path(shots) / "page_3_corrections.png"))
+    d.resize(620, 640)
+    d.show()
+    app.processEvents()
+    d.grab().save(str(Path(shots) / "reglages.png"))
 print("Interface OK, score", w.ats.score, "->", r.ats_after.score)

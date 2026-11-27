@@ -1,0 +1,18 @@
+Data Analyst H/F - CDI
+
+Fintech basée à Lagos et Abidjan, nous développons des solutions de paiement mobile pour 2 millions d'utilisateurs.
+
+Vos missions
+- Construire et maintenir les tableaux de bord de suivi des transactions (Power BI)
+- Analyser le comportement des utilisateurs et proposer des pistes d'amélioration du produit
+- Automatiser les reportings hebdomadaires
+- Travailler avec les équipes produit et risque
+
+Profil recherché
+- 3 ans d'expérience minimum en analyse de données
+- Maîtrise de SQL et Python (Pandas) indispensable
+- Expérience sur Power BI
+- Connaissance des pipelines de données (dbt, Airflow) appréciée
+- Notions de statistiques et d'A/B testing
+- Anglais professionnel
+- Une expérience dans la fintech ou le paiement mobile serait un plus

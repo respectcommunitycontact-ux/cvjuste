@@ -51,7 +51,11 @@ class MainWindow(QMainWindow):
         self.history_id: int | None = None
 
         self.setWindowTitle(APP_NAME)
-        self.resize(1180, 800)
+        scr = self.screen().availableGeometry() if self.screen() else None
+        if scr is not None:
+            self.resize(min(1180, int(scr.width() * 0.95)), min(800, int(scr.height() * 0.92)))
+        else:
+            self.resize(1180, 760)
         self.setAcceptDrops(True)
 
         self.tabs = QTabWidget()
@@ -220,7 +224,8 @@ class MainWindow(QMainWindow):
         self.breakdown.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
         self.breakdown.verticalHeader().setVisible(False)
         self.breakdown.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.breakdown.setFixedHeight(210)
+        self.breakdown.setMinimumHeight(150)
+        self.breakdown.setMaximumHeight(210)
         col.addWidget(self.breakdown)
         top.addLayout(col, 1)
         lay.addLayout(top)

@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from PySide6.QtWidgets import (
-    QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
-    QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QRadioButton, QVBoxLayout, QWidget,
+    QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel,
+    QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QRadioButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from ..core import llm
@@ -20,7 +20,16 @@ class SettingsDialog(QDialog):
         self.setMinimumWidth(560)
         self.settings = settings
         self.runner = runner
-        lay = QVBoxLayout(self)
+        # Contenu défilant + boutons toujours visibles, même sur un petit écran
+        outer = QVBoxLayout(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        inner = QWidget()
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(0, 0, 6, 0)
+        scroll.setWidget(inner)
+        outer.addWidget(scroll, 1)
 
         # Moteur
         box = QGroupBox("Moteur d'IA")
@@ -84,7 +93,7 @@ class SettingsDialog(QDialog):
         lab.setWordWrap(True)
         lab.setProperty("hint", True)
         self.sample = QPlainTextEdit(settings.writing_sample)
-        self.sample.setFixedHeight(110)
+        self.sample.setFixedHeight(80)
         vl.addWidget(lab)
         vl.addWidget(self.sample)
         lay.addWidget(vbox)
@@ -96,17 +105,21 @@ class SettingsDialog(QDialog):
         self.test_btn = QPushButton("Tester la connexion")
         self.test_btn.clicked.connect(self._test)
         self.test_lbl = QLabel("")
+        self.test_lbl.setWordWrap(True)
         self.test_lbl.setProperty("hint", True)
         bottom.addWidget(self.test_btn)
         bottom.addWidget(self.test_lbl, 1)
-        lay.addLayout(bottom)
+        outer.addLayout(bottom)
 
         bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Save).setText("Enregistrer")
         bb.button(QDialogButtonBox.Cancel).setText("Annuler")
         bb.accepted.connect(self._save)
         bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
+        outer.addWidget(bb)
+        screen = self.screen().availableGeometry() if self.screen() else None
+        if screen is not None:
+            self.resize(600, min(760, int(screen.height() * 0.85)))
 
     def _sync(self):
         claude = self.rb_claude.isChecked()

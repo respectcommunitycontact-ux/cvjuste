@@ -1,15 +1,15 @@
 """Fenêtre principale : CV → offre → analyse ATS → CV ajusté → historique."""
 from __future__ import annotations
 
-import json
+import html
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QGuiApplication, QKeySequence
+from PySide6.QtGui import QAction, QColor, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
-    QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter,
-    QTableWidget, QTableWidgetItem, QTabWidget, QTextBrowser, QVBoxLayout, QWidget,
+    QAbstractItemView, QCheckBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QMainWindow,
+    QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QStackedWidget, QTableWidget,
+    QTableWidgetItem, QTabWidget, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from ..core import history
@@ -20,23 +20,22 @@ from ..core.export import export_docx, export_pdf
 from ..core.parsing import ParsedDocument, read_document
 from ..core.rewrite import TailorResult, extract_offer, tailor_cv
 from .settings_dialog import SettingsDialog
-from .widgets import BAD, GOOD, MUTED, Runner, ScoreGauge, cv_html, diff_html, score_color
+from .widgets import (
+    AMBER, GRAPHITE, GREEN, INK, MARKER, MARKER_SOFT, PEN, RED, Banner, BarRow, FlowLayout, NavItem, Runner,
+    ScoreMeter, Segmented, chip, cv_html, diff_html, hint, label, link_button, primary, score_color, sheet,
+)
 
-IMPORTANCE_FR = {"must": "exigé", "normal": "cité", "nice": "un plus"}
-WHERE_FR = {"experience": "dans une expérience", "skills": "dans les compétences seulement", "ailleurs": "ailleurs dans le CV"}
+IMPORTANCE_FR = {"must": "exigé", "normal": "cité dans l'offre", "nice": "présenté comme un plus"}
+WHERE_FR = {"experience": "montré dans une expérience", "skills": "seulement listé dans les compétences", "ailleurs": "présent dans le CV"}
+STRENGTH_HINT = {
+    "legere": "Garde presque tout mot pour mot. Change le titre, le profil, l'ordre et quelques termes.",
+    "moderee": "Garde les lignes déjà concrètes, reformule seulement ce qui est vague.",
+    "forte": "Réécrit toutes les lignes, avec exactement les mêmes faits.",
+}
 
 
-def hint(text: str) -> QLabel:
-    l = QLabel(text)
-    l.setWordWrap(True)
-    l.setProperty("hint", True)
-    return l
-
-
-def primary(text: str) -> QPushButton:
-    b = QPushButton(text)
-    b.setProperty("primary", True)
-    return b
+def _e(s) -> str:
+    return html.escape(str(s))
 
 
 class MainWindow(QMainWindow):
@@ -49,69 +48,174 @@ class MainWindow(QMainWindow):
         self.ats: ATSResult | None = None
         self.result: TailorResult | None = None
         self.history_id: int | None = None
+        self.missing_chips: list[QPushButton] = []
 
         self.setWindowTitle(APP_NAME)
         scr = self.screen().availableGeometry() if self.screen() else None
         if scr is not None:
-            self.resize(min(1180, int(scr.width() * 0.95)), min(800, int(scr.height() * 0.92)))
+            self.resize(min(1240, int(scr.width() * 0.95)), min(820, int(scr.height() * 0.92)))
         else:
-            self.resize(1180, 760)
+            self.resize(1240, 780)
         self.setAcceptDrops(True)
 
-        self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_cv_tab(), "1. Mon CV")
-        self.tabs.addTab(self._build_offer_tab(), "2. L'offre")
-        self.tabs.addTab(self._build_analysis_tab(), "3. Analyse ATS")
-        self.tabs.addTab(self._build_tailor_tab(), "4. CV ajusté")
-        self.tabs.addTab(self._build_history_tab(), "Historique")
-        self.tabs.currentChanged.connect(lambda i: i == 4 and self._load_history())
-        self.setCentralWidget(self.tabs)
+        desk = QWidget()
+        desk.setObjectName("desk")
+        root = QHBoxLayout(desk)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addWidget(self._build_sidebar())
 
-        tb = self.addToolBar("Principal")
-        tb.setMovable(False)
+        right = QVBoxLayout()
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(0)
+        self.busy = QProgressBar()
+        self.busy.setRange(0, 0)
+        self.busy.setTextVisible(False)
+        self.busy.setFixedHeight(3)
+        self.busy.setVisible(False)
+        right.addWidget(self.busy)
+        self.tabs = QStackedWidget()
+        self.tabs.addWidget(self._build_cv_tab())
+        self.tabs.addWidget(self._build_offer_tab())
+        self.tabs.addWidget(self._build_analysis_tab())
+        self.tabs.addWidget(self._build_tailor_tab())
+        self.tabs.addWidget(self._build_history_tab())
+        self.tabs.currentChanged.connect(self._on_page)
+        right.addWidget(self.tabs, 1)
+        root.addLayout(right, 1)
+        self.setCentralWidget(desk)
+
         act = QAction("Réglages", self)
         act.setShortcut(QKeySequence(QKeySequence.StandardKey.Preferences))
         act.triggered.connect(self._open_settings)
-        tb.addAction(act)
-        self.engine_lbl = QLabel()
-        self.engine_lbl.setStyleSheet(f"color:{MUTED};padding-left:12px")
-        tb.addWidget(self.engine_lbl)
+        self.addAction(act)
         self._update_engine_label()
-        self.statusBar().showMessage("Commence par charger ton CV (PDF ou DOCX), ou glisse-le dans la fenêtre.")
+        self._on_page(0)
+        self.statusBar().showMessage("Dépose ton CV pour commencer.")
 
         if self.settings.last_cv_path and Path(self.settings.last_cv_path).exists():
             self._load_cv(self.settings.last_cv_path, quiet=True)
 
-    # ================================================================ onglet 1 : CV
+    # ================================================================ structure
+    def _build_sidebar(self) -> QWidget:
+        side = QFrame()
+        side.setObjectName("sidebar")
+        side.setFixedWidth(236)
+        lay = QVBoxLayout(side)
+        lay.setContentsMargins(0, 26, 0, 18)
+        lay.setSpacing(2)
+        brand = QVBoxLayout()
+        brand.setContentsMargins(20, 0, 16, 22)
+        brand.setSpacing(2)
+        brand.addWidget(label("CV Juste", "wordmark"))
+        brand.addWidget(label("Lisible par les logiciels de tri. Écrit comme toi.", "tagline"))
+        lay.addLayout(brand)
+
+        self.nav: list[NavItem] = []
+        for i, (num, title, state) in enumerate([
+            ("1", "Mon CV", "à déposer"), ("2", "L'offre", "à coller"), ("3", "Analyse", "en attente"),
+            ("4", "CV ajusté", "en attente"), ("", "Historique", ""),
+        ]):
+            if i == 4:
+                sep = QFrame()
+                sep.setFixedHeight(1)
+                sep.setStyleSheet("background:#D5DAE3; margin: 10px 18px;")
+                lay.addSpacing(8)
+                lay.addWidget(sep)
+                lay.addSpacing(8)
+            item = NavItem(num, title, state)
+            item.clicked.connect(lambda i=i: self.tabs.setCurrentIndex(i))
+            self.nav.append(item)
+            lay.addWidget(item)
+        lay.addStretch(1)
+
+        foot = QVBoxLayout()
+        foot.setContentsMargins(20, 0, 16, 0)
+        foot.setSpacing(4)
+        self.engine_lbl = label("", "navstate")
+        foot.addWidget(self.engine_lbl)
+        b = link_button("Réglages du moteur d'IA")
+        b.setStyleSheet("text-align:left; padding-left:0;")
+        b.clicked.connect(self._open_settings)
+        foot.addWidget(b, 0, Qt.AlignLeft)
+        lay.addLayout(foot)
+        return side
+
+    def _page(self, title: str, sub: str) -> tuple[QScrollArea, QVBoxLayout, QLabel]:
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        body = QWidget()
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(30, 28, 30, 28)
+        lay.setSpacing(16)
+        head = QVBoxLayout()
+        head.setSpacing(4)
+        head.addWidget(label(title, "h1"))
+        sub_lbl = label(sub, "sub")
+        head.addWidget(sub_lbl)
+        lay.addLayout(head)
+        area.setWidget(body)
+        return area, lay, sub_lbl
+
+    def _on_page(self, i: int):
+        for j, it in enumerate(self.nav):
+            it.set_active(j == i)
+        if i == 4:
+            self._load_history()
+
+    def _set_busy(self, on: bool, msg: str = ""):
+        self.busy.setVisible(on)
+        if msg:
+            self.statusBar().showMessage(msg)
+
+    # ================================================================ 1. CV
     def _build_cv_tab(self) -> QWidget:
-        w = QWidget()
-        lay = QVBoxLayout(w)
+        area, lay, _ = self._page("Mon CV", "Ton CV tel qu'un logiciel de recrutement le lit, avant toute analyse.")
+
+        drop, dl = sheet()
+        drop.setStyleSheet("#sheet { border: 1.5px dashed #AEB5C2; }")
         row = QHBoxLayout()
-        b = primary("Charger mon CV…")
-        b.clicked.connect(self._pick_cv)
-        self.cv_path_lbl = QLabel("Aucun CV chargé")
-        self.cv_path_lbl.setStyleSheet(f"color:{MUTED}")
-        row.addWidget(b)
-        row.addWidget(self.cv_path_lbl, 1)
-        lay.addLayout(row)
-        lay.addWidget(hint("Voici le texte tel qu'un ATS le lit. S'il est en désordre ou incomplet, c'est ce que verra le logiciel du recruteur. "
-                           "Tu peux corriger ce texte ici avant l'analyse : la réécriture partira de cette version."))
-        self.cv_warn = QLabel()
-        self.cv_warn.setWordWrap(True)
-        self.cv_warn.setStyleSheet(f"color:{BAD}")
-        lay.addWidget(self.cv_warn)
+        col = QVBoxLayout()
+        col.setSpacing(4)
+        self.cv_title = label("Dépose ton CV ici", "h2")
+        self.cv_meta = hint("Fichier PDF ou Word (.docx). Tu peux aussi le glisser n'importe où dans la fenêtre.")
+        col.addWidget(self.cv_title)
+        col.addWidget(self.cv_meta)
+        row.addLayout(col, 1)
+        self.pick_btn = primary("Choisir un fichier")
+        self.pick_btn.clicked.connect(self._pick_cv)
+        row.addWidget(self.pick_btn, 0, Qt.AlignVCenter)
+        dl.addLayout(row)
+        lay.addWidget(drop)
+
+        self.cv_banners = QVBoxLayout()
+        self.cv_banners.setSpacing(6)
+        lay.addLayout(self.cv_banners)
+
+        s, sl = sheet()
+        sl.addWidget(label("Texte extrait", "h2"))
+        sl.addWidget(hint("Si l'ordre est mélangé ou si des lignes manquent, c'est ce que verra le recruteur. Corrige ici au besoin : la réécriture partira de ce texte."))
         self.cv_text = QPlainTextEdit()
-        self.cv_text.setPlaceholderText("Le texte extrait de ton CV apparaîtra ici.")
-        lay.addWidget(self.cv_text, 1)
-        nxt = QPushButton("Étape suivante : l'offre →")
+        self.cv_text.setPlaceholderText("Le texte de ton CV apparaîtra ici.")
+        self.cv_text.setMinimumHeight(340)
+        sl.addWidget(self.cv_text)
+        lay.addWidget(s, 1)
+
+        nxt = primary("Continuer avec l'offre")
         nxt.clicked.connect(lambda: self.tabs.setCurrentIndex(1))
         lay.addWidget(nxt, 0, Qt.AlignRight)
-        return w
+        return area
 
     def _pick_cv(self):
         path, _ = QFileDialog.getOpenFileName(self, "Choisir un CV", str(Path.home()), "CV (*.pdf *.docx *.txt)")
         if path:
             self._load_cv(path)
+
+    def _clear_layout(self, lay):
+        while lay.count():
+            it = lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
 
     def _load_cv(self, path: str, quiet: bool = False):
         try:
@@ -122,35 +226,54 @@ class MainWindow(QMainWindow):
             return
         self.cv_doc = doc
         self.cv_text.setPlainText(doc.text)
-        self.cv_path_lbl.setText(Path(path).name)
-        self.cv_warn.setText("\n".join("⚠ " + x for x in doc.warnings))
+        words = len(doc.text.split())
+        self.cv_title.setText(Path(path).name)
+        pages = f", {doc.page_count} page(s)" if doc.page_count else ""
+        self.cv_meta.setText(f"{words} mots lus{pages}. Aucun souci de lecture repéré." if not doc.warnings else f"{words} mots lus{pages}.")
+        self.pick_btn.setText("Changer de fichier")
+        self.pick_btn.setProperty("primary", False)
+        self.pick_btn.style().unpolish(self.pick_btn)
+        self.pick_btn.style().polish(self.pick_btn)
+        self._clear_layout(self.cv_banners)
+        for w in doc.warnings:
+            self.cv_banners.addWidget(Banner(w, "warn"))
+        self.nav[0].set_state(Path(path).name)
         self.settings.last_cv_path = path
         self.settings.save()
-        self.statusBar().showMessage(f"CV chargé : {len(doc.text.split())} mots lus. Passe à l'offre.")
+        self.statusBar().showMessage(f"CV chargé : {words} mots. Étape suivante : l'offre.")
 
-    # ================================================================ onglet 2 : offre
+    # ================================================================ 2. offre
     def _build_offer_tab(self) -> QWidget:
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        row = QHBoxLayout()
-        lb = QPushButton("Charger depuis un fichier…")
-        lb.clicked.connect(self._pick_offer)
-        row.addWidget(QLabel("Colle le texte complet de l'offre :"))
-        row.addStretch(1)
-        row.addWidget(lb)
-        lay.addLayout(row)
+        area, lay, _ = self._page("L'offre", "Colle l'annonce en entier, titre compris : c'est elle qui fixe les mots-clés.")
+        s, sl = sheet()
+        top = QHBoxLayout()
+        top.addWidget(label("Texte de l'annonce", "h2"), 1)
+        imp = QPushButton("Importer un fichier")
+        imp.clicked.connect(self._pick_offer)
+        top.addWidget(imp)
+        sl.addLayout(top)
         self.offer_text = QPlainTextEdit()
-        self.offer_text.setPlaceholderText("Intitulé, missions, profil recherché… Copie toute l'annonce, y compris le titre.")
-        lay.addWidget(self.offer_text, 1)
-        row2 = QHBoxLayout()
-        self.use_ai_offer = QCheckBox("Faire lire l'offre par l'IA aussi (repère mieux ce qui est exigé ou facultatif)")
+        self.offer_text.setPlaceholderText("Data Analyst H/F – CDI\n\nVos missions\n…\n\nProfil recherché\n…")
+        self.offer_text.setMinimumHeight(380)
+        self.offer_text.textChanged.connect(self._offer_count)
+        sl.addWidget(self.offer_text)
+        self.offer_count = hint("")
+        sl.addWidget(self.offer_count)
+        lay.addWidget(s, 1)
+
+        row = QHBoxLayout()
+        self.use_ai_offer = QCheckBox("Faire aussi lire l'offre par l'IA, qui distingue mieux l'exigé du facultatif")
         self.use_ai_offer.setChecked(self.settings.use_ai_for_offer)
-        row2.addWidget(self.use_ai_offer, 1)
-        self.analyze_btn = primary("Analyser mon CV pour cette offre")
+        row.addWidget(self.use_ai_offer, 1)
+        self.analyze_btn = primary("Analyser mon CV")
         self.analyze_btn.clicked.connect(self._analyze)
-        row2.addWidget(self.analyze_btn)
-        lay.addLayout(row2)
-        return w
+        row.addWidget(self.analyze_btn)
+        lay.addLayout(row)
+        return area
+
+    def _offer_count(self):
+        n = len(self.offer_text.toPlainText().split())
+        self.offer_count.setText(f"{n} mots" if n else "")
 
     def _pick_offer(self):
         path, _ = QFileDialog.getOpenFileName(self, "Choisir une offre", str(Path.home()), "Offre (*.txt *.pdf *.docx *.md)")
@@ -164,11 +287,11 @@ class MainWindow(QMainWindow):
         cv = self.cv_text.toPlainText().strip()
         offer_txt = self.offer_text.toPlainText().strip()
         if len(cv) < 50:
-            QMessageBox.information(self, "CV manquant", "Charge d'abord ton CV dans l'onglet 1.")
+            QMessageBox.information(self, "CV manquant", "Dépose d'abord ton CV à l'étape 1.")
             self.tabs.setCurrentIndex(0)
             return
         if len(offer_txt) < 80:
-            QMessageBox.information(self, "Offre manquante", "Colle le texte complet de l'offre.")
+            QMessageBox.information(self, "Offre trop courte", "Colle le texte complet de l'annonce, titre et profil recherché compris.")
             return
         use_ai = self.use_ai_offer.isChecked()
         self.settings.use_ai_for_offer = use_ai
@@ -176,6 +299,7 @@ class MainWindow(QMainWindow):
         warnings = self.cv_doc.warnings if self.cv_doc else []
         settings = self.settings
         self.analyze_btn.setEnabled(False)
+        self._set_busy(True, "Analyse en cours…")
 
         def job(progress):
             progress("Lecture de l'offre…")
@@ -186,7 +310,7 @@ class MainWindow(QMainWindow):
                     progress("L'IA lit l'offre…")
                     info = merge_ai_requirements(info, extract_offer(settings, offer_txt))
                 except Exception as e:  # noqa: BLE001 — l'analyse locale suffit
-                    ai_note = f"Lecture IA de l'offre impossible ({str(e).splitlines()[0]}). Analyse locale seulement."
+                    ai_note = f"Lecture de l'offre par l'IA impossible ({str(e).splitlines()[0]}). Analyse locale seulement."
             progress("Calcul du score…")
             return info, score_cv(cv, info, warnings), analyze_slop(cv, info.language), ai_note
 
@@ -194,203 +318,254 @@ class MainWindow(QMainWindow):
 
     def _analysis_done(self, res):
         self.analyze_btn.setEnabled(True)
+        self._set_busy(False)
         self.offer, self.ats, slop, ai_note = res
         self.result = None
-        self._show_analysis(slop)
+        self._show_analysis(slop, ai_note)
         self.history_id = history.add(self.offer.title, self.offer.company, self.settings.last_cv_path, self.ats.score,
                                       self.offer.text, [r.label for r in self.ats.missing])
+        self.nav[1].set_state(self.offer.title or "offre analysée")
+        self.nav[2].set_state(f"{self.ats.score}/100")
+        self.nav[3].set_state("prêt à générer")
         self.tabs.setCurrentIndex(2)
-        self.statusBar().showMessage(ai_note or f"Score ATS : {self.ats.score}/100.")
+        self.statusBar().showMessage(f"Score ATS : {self.ats.score}/100.")
         self._reset_tailor_tab()
 
-    # ================================================================ onglet 3 : analyse
+    # ================================================================ 3. analyse
     def _build_analysis_tab(self) -> QWidget:
-        w = QWidget()
-        lay = QVBoxLayout(w)
+        area, lay, self.offer_title_lbl = self._page("Analyse", "Lance l'analyse depuis l'étape 2 pour voir ton score.")
+        self.analysis_empty = Banner("Rien à afficher pour l'instant. Dépose ton CV, colle une offre, puis clique sur « Analyser mon CV ».", "info")
+        lay.addWidget(self.analysis_empty)
+
+        self.analysis_body = QWidget()
+        body = QVBoxLayout(self.analysis_body)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(16)
+
+        self.ai_note = Banner("", "warn")
+        self.ai_note.setVisible(False)
+        body.addWidget(self.ai_note)
+
         top = QHBoxLayout()
-        self.gauge = ScoreGauge("score ATS")
-        self.slop_gauge = ScoreGauge("naturel")
-        top.addWidget(self.gauge)
-        top.addWidget(self.slop_gauge)
-        self.offer_title_lbl = QLabel("Lance une analyse depuis l'onglet « L'offre ».")
-        self.offer_title_lbl.setWordWrap(True)
-        self.offer_title_lbl.setStyleSheet("font-size:13pt;font-weight:600")
-        col = QVBoxLayout()
-        col.addWidget(self.offer_title_lbl)
-        col.addWidget(hint("Le score ATS est calculé sur ton ordinateur, de la même façon à chaque fois. Aucun ATS ne publie sa formule : "
-                           "prends-le comme un repère, pas comme une note officielle. Le score « naturel » mesure les clichés et les tics d'écriture."))
-        self.breakdown = QTableWidget(0, 3)
-        self.breakdown.setHorizontalHeaderLabels(["Critère", "Points", "Détail"])
-        self.breakdown.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
-        self.breakdown.verticalHeader().setVisible(False)
-        self.breakdown.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.breakdown.setMinimumHeight(150)
-        self.breakdown.setMaximumHeight(210)
-        col.addWidget(self.breakdown)
-        top.addLayout(col, 1)
-        lay.addLayout(top)
+        top.setSpacing(16)
+        s1, l1 = sheet()
+        self.gauge = ScoreMeter("Score ATS")
+        self.slop_gauge = ScoreMeter("Écriture naturelle")
+        l1.addWidget(self.gauge)
+        l1.addSpacing(6)
+        l1.addWidget(self.slop_gauge)
+        l1.addStretch(1)
+        s1.setFixedWidth(290)
+        top.addWidget(s1)
+        s2, l2 = sheet()
+        l2.addWidget(label("Détail du score", "h2"))
+        self.breakdown_box = QVBoxLayout()
+        self.breakdown_box.setSpacing(8)
+        l2.addLayout(self.breakdown_box)
+        l2.addStretch(1)
+        l2.addWidget(hint("Calculé sur ton ordinateur, toujours de la même façon. Aucun ATS ne publie sa formule : c'est un repère, pas une note officielle."))
+        top.addWidget(s2, 1)
+        body.addLayout(top)
 
-        split = QSplitter(Qt.Horizontal)
-        gb1 = QGroupBox("Absents du CV : coche ce que tu maîtrises vraiment")
-        l1 = QVBoxLayout(gb1)
-        self.missing_list = QListWidget()
-        l1.addWidget(self.missing_list)
-        l1.addWidget(hint("Seuls les éléments cochés pourront être ajoutés au CV. Le reste ne sera jamais inventé."))
-        gb2 = QGroupBox("Trouvés dans le CV")
-        l2 = QVBoxLayout(gb2)
-        self.matched_list = QListWidget()
-        l2.addWidget(self.matched_list)
-        gb3 = QGroupBox("Recommandations et tournures à revoir")
-        l3 = QVBoxLayout(gb3)
-        self.recos = QTextBrowser()
-        l3.addWidget(self.recos)
-        split.addWidget(gb1)
-        split.addWidget(gb2)
-        split.addWidget(gb3)
-        split.setSizes([330, 260, 520])
-        lay.addWidget(split, 1)
+        s3, l3 = sheet()
+        l3.addWidget(label("Mots-clés de l'offre", "h2"))
+        legend = QLabel(
+            f"<span style='background:{MARKER_SOFT};border-bottom:2px solid {MARKER};padding:1px 4px'>surligné</span> présent dans ton CV &nbsp;&nbsp; "
+            f"<span style='color:{AMBER}'>contour jaune</span> seulement listé, jamais montré &nbsp;&nbsp; "
+            f"<span style='color:{RED}'>rouge</span> exigé mais absent &nbsp;&nbsp; "
+            f"<span style='color:{GRAPHITE}'>pointillés</span> absent")
+        legend.setProperty("hint", True)
+        legend.setWordWrap(True)
+        l3.addWidget(legend)
+        l3.addSpacing(4)
+        l3.addWidget(label("Absents de ton CV. Clique ceux que tu maîtrises vraiment : seuls ceux-là pourront être ajoutés.", ""))
+        self.missing_host = QWidget()
+        self.missing_flow = FlowLayout(self.missing_host)
+        l3.addWidget(self.missing_host)
+        l3.addSpacing(6)
+        l3.addWidget(label("Déjà dans ton CV", ""))
+        self.found_host = QWidget()
+        self.found_flow = FlowLayout(self.found_host)
+        l3.addWidget(self.found_host)
+        body.addWidget(s3)
 
-        self.to_tailor_btn = primary("Ajuster mon CV pour cette offre →")
-        self.to_tailor_btn.setEnabled(False)
+        s4, l4 = sheet()
+        l4.addWidget(label("À corriger", "h2"))
+        self.recos_box = QVBoxLayout()
+        self.recos_box.setSpacing(10)
+        l4.addLayout(self.recos_box)
+        body.addWidget(s4)
+
+        self.to_tailor_btn = primary("Ajuster mon CV pour cette offre")
         self.to_tailor_btn.clicked.connect(lambda: self.tabs.setCurrentIndex(3))
-        lay.addWidget(self.to_tailor_btn, 0, Qt.AlignRight)
+        body.addWidget(self.to_tailor_btn, 0, Qt.AlignRight)
+
+        self.analysis_body.setVisible(False)
+        lay.addWidget(self.analysis_body)
+        lay.addStretch(1)
+        return area
+
+    def _reco_row(self, html_text: str, color: str) -> QWidget:
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(10)
+        mark = QFrame()
+        mark.setFixedSize(4, 18)
+        mark.setStyleSheet(f"background:{color}; border-radius:2px;")
+        h.addWidget(mark, 0, Qt.AlignTop)
+        t = QLabel(html_text)
+        t.setWordWrap(True)
+        t.setTextFormat(Qt.RichText)
+        h.addWidget(t, 1)
         return w
 
-    def _show_analysis(self, slop):
+    def _show_analysis(self, slop, ai_note: str = ""):
         a, o = self.ats, self.offer
+        self.analysis_empty.setVisible(False)
+        self.analysis_body.setVisible(True)
+        self.ai_note.setText(ai_note)
+        self.ai_note.setVisible(bool(ai_note))
         self.gauge.set_score(a.score)
         self.slop_gauge.set_score(slop.score)
-        years = f" · {o.years_required} an(s) d'expérience demandé(s)" if o.years_required else ""
-        self.offer_title_lbl.setText(f"{o.title or 'Offre sans titre'}{(' · ' + o.company) if o.company else ''}{years}")
+        parts = [o.title or "Offre sans titre"]
+        if o.company:
+            parts.append(o.company)
+        if o.years_required:
+            parts.append(f"{o.years_required} an(s) d'expérience demandé(s)")
+        self.offer_title_lbl.setText(", ".join(parts))
 
-        self.breakdown.setRowCount(len(a.lines))
-        for i, l in enumerate(a.lines):
-            self.breakdown.setItem(i, 0, QTableWidgetItem(l.label))
-            it = QTableWidgetItem(f"{l.points:.0f} / {l.maximum:.0f}")
-            it.setForeground(_qcolor(score_color(100 * l.points / l.maximum if l.maximum else 100)))
-            self.breakdown.setItem(i, 1, it)
-            self.breakdown.setItem(i, 2, QTableWidgetItem(l.detail))
-        self.breakdown.resizeColumnsToContents()
-        self.breakdown.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        self._clear_layout(self.breakdown_box)
+        for l in a.lines:
+            self.breakdown_box.addWidget(BarRow(l.label, l.points, l.maximum, l.detail))
 
-        self.missing_list.clear()
+        self.missing_flow.clear()
+        self.missing_chips = []
         for r in a.missing:
-            it = QListWidgetItem(f"{r.label}  ({IMPORTANCE_FR[r.importance]})")
-            it.setData(Qt.UserRole, r.label)
-            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
-            it.setCheckState(Qt.Unchecked)
-            self.missing_list.addItem(it)
-        self.matched_list.clear()
+            kind = "must" if r.importance == "must" else "missing"
+            c = chip(r.label, kind, checkable=True, tooltip=f"{IMPORTANCE_FR[r.importance]}. Clique si tu le maîtrises vraiment.")
+            c.setProperty("skill", r.label)
+            self.missing_flow.addWidget(c)
+            self.missing_chips.append(c)
+        if not a.missing:
+            self.missing_flow.addWidget(label("Aucun : ton CV couvre tous les mots-clés repérés.", ""))
+        self.found_flow.clear()
         for r in a.matched:
-            self.matched_list.addItem(f"✓ {r.label}  ({WHERE_FR.get(r.where, '')})")
+            self.found_flow.addWidget(chip(r.label, "thin" if r.where == "skills" else "found", tooltip=WHERE_FR.get(r.where, "")))
+        self.missing_host.updateGeometry()
+        self.found_host.updateGeometry()
 
-        parts = []
-        if a.recommendations:
-            parts.append("<b>À corriger pour l'ATS</b><ul>" + "".join(f"<li>{_e(x)}</li>" for x in a.recommendations) + "</ul>")
-        if slop.findings or slop.style_notes:
-            parts.append("<b>Tournures qui sonnent creux</b><ul>")
-            for f in slop.findings[:25]:
-                parts.append(f"<li><span style='color:{BAD}'>« {_e(f.match)} »</span> : {_e(f.reason)}. <i>{_e(f.suggestion)}</i></li>")
-            parts += [f"<li>{_e(n)}</li>" for n in slop.style_notes]
-            parts.append("</ul>")
-        else:
-            parts.append(f"<p style='color:{GOOD}'>Aucun cliché repéré dans ton CV.</p>")
-        self.recos.setHtml("".join(parts))
-        self.to_tailor_btn.setEnabled(True)
+        self._clear_layout(self.recos_box)
+        for x in a.recommendations:
+            self.recos_box.addWidget(self._reco_row(_e(x), AMBER))
+        for f in slop.findings[:20]:
+            self.recos_box.addWidget(self._reco_row(
+                f"<span style='color:{RED};text-decoration:line-through'>{_e(f.match)}</span>&nbsp; {_e(f.reason[0].upper() + f.reason[1:])}. "
+                f"<span style='color:{GRAPHITE}'>{_e(f.suggestion[0].upper() + f.suggestion[1:])}.</span>", RED))
+        for n in slop.style_notes:
+            self.recos_box.addWidget(self._reco_row(_e(n), RED))
+        if not a.recommendations and not slop.findings and not slop.style_notes:
+            self.recos_box.addWidget(self._reco_row("Rien à signaler : ton CV est lisible et sans cliché repéré.", GREEN))
 
     def _confirmed(self) -> list[str]:
-        out = []
-        for i in range(self.missing_list.count()):
-            it = self.missing_list.item(i)
-            if it.checkState() == Qt.Checked:
-                out.append(it.data(Qt.UserRole))
-        return out
+        return [c.property("skill") for c in self.missing_chips if c.isChecked()]
 
-    # ================================================================ onglet 4 : CV ajusté
+    # ================================================================ 4. CV ajusté
     def _build_tailor_tab(self) -> QWidget:
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        top = QHBoxLayout()
-        self.before_gauge = ScoreGauge("avant")
-        self.after_gauge = ScoreGauge("après")
-        self.nat_gauge = ScoreGauge("naturel")
-        for g in (self.before_gauge, self.after_gauge, self.nat_gauge):
-            top.addWidget(g)
-        ctrl = QVBoxLayout()
-        r1 = QHBoxLayout()
-        r1.addWidget(QLabel("Intensité :"))
-        self.strength = QComboBox()
-        self.strength.addItem("Légère : je garde presque tout", "legere")
-        self.strength.addItem("Modérée : je reformule le vague", "moderee")
-        self.strength.addItem("Forte : je réécris tout, mêmes faits", "forte")
-        self.strength.setCurrentIndex(max(0, self.strength.findData(self.settings.rewrite_strength)))
-        r1.addWidget(self.strength, 1)
+        area, lay, _ = self._page("CV ajusté", "L'IA adapte ton CV à l'offre sans rien inventer, puis chaque version est relue contre les clichés.")
+
+        s, sl = sheet()
+        r = QHBoxLayout()
+        r.setSpacing(14)
+        r.addWidget(label("Intensité", "h2"), 0)
+        self.strength = Segmented([("legere", "Légère"), ("moderee", "Modérée"), ("forte", "Forte")], self.settings.rewrite_strength)
+        self.strength.changed.connect(lambda k: self.strength_hint.setText(STRENGTH_HINT[k]))
+        r.addWidget(self.strength)
+        r.addStretch(1)
+        sl.addLayout(r)
+        self.strength_hint = hint(STRENGTH_HINT.get(self.strength.value(), ""))
+        sl.addWidget(self.strength_hint)
+        sl.addSpacing(4)
+        sl.addWidget(label("Faits vrais que l'IA peut utiliser", "h2"))
+        sl.addWidget(hint("Chiffres oubliés, projets, réponses aux questions de l'IA. Rien d'autre ne sera ajouté à ton CV."))
+        self.notes = QPlainTextEdit(self.settings.candidate_notes)
+        self.notes.setPlaceholderText("40 rapports par mois automatisés avec Python. Formation dbt suivie en 2025.")
+        self.notes.setFixedHeight(76)
+        sl.addWidget(self.notes)
+        g = QHBoxLayout()
+        self.tailor_status = hint("")
+        g.addWidget(self.tailor_status, 1)
         self.gen_btn = primary("Générer le CV ajusté")
         self.gen_btn.clicked.connect(self._generate)
-        r1.addWidget(self.gen_btn)
-        ctrl.addLayout(r1)
-        ctrl.addWidget(QLabel("Faits vrais à pouvoir utiliser (réponses aux questions, chiffres oubliés, projets…) :"))
-        self.notes = QPlainTextEdit(self.settings.candidate_notes)
-        self.notes.setPlaceholderText("Ex. : 40 rapports par mois automatisés. Formation dbt suivie en 2025, utilisé sur un projet interne.")
-        self.notes.setFixedHeight(80)
-        ctrl.addWidget(self.notes)
-        self.tailor_status = hint("")
-        ctrl.addWidget(self.tailor_status)
-        top.addLayout(ctrl, 1)
-        lay.addLayout(top)
+        g.addWidget(self.gen_btn)
+        sl.addLayout(g)
+        lay.addWidget(s)
 
+        self.tailor_body = QWidget()
+        tb = QVBoxLayout(self.tailor_body)
+        tb.setContentsMargins(0, 0, 0, 0)
+        tb.setSpacing(16)
+        m, ml = sheet()
+        row = QHBoxLayout()
+        row.setSpacing(28)
+        self.before_gauge = ScoreMeter("Score ATS avant")
+        self.after_gauge = ScoreMeter("Score ATS après")
+        self.nat_gauge = ScoreMeter("Écriture naturelle")
+        for gw in (self.before_gauge, self.after_gauge, self.nat_gauge):
+            row.addWidget(gw, 1)
+        ml.addLayout(row)
+        tb.addWidget(m)
+
+        rs, rl = sheet()
         self.result_tabs = QTabWidget()
-        self.preview = QTextBrowser()
-        self.diff_view = QTextBrowser()
-        self.changes_view = QTextBrowser()
-        self.questions_view = QTextBrowser()
-        self.alerts_view = QTextBrowser()
-        self.result_tabs.addTab(self.preview, "Aperçu")
-        self.result_tabs.addTab(self.diff_view, "Ce qui a changé")
-        self.result_tabs.addTab(self.changes_view, "Pourquoi")
-        self.result_tabs.addTab(self.questions_view, "Questions pour toi")
-        self.result_tabs.addTab(self.alerts_view, "À vérifier")
-        lay.addWidget(self.result_tabs, 1)
+        self.result_tabs.setDocumentMode(True)
+        self.preview, self.diff_view, self.changes_view, self.questions_view, self.alerts_view = (QTextBrowser() for _ in range(5))
+        for v, name in ((self.preview, "Aperçu"), (self.diff_view, "Corrections"), (self.changes_view, "Pourquoi"),
+                        (self.questions_view, "Questions pour toi"), (self.alerts_view, "À vérifier")):
+            v.setObjectName("plain")
+            v.setOpenExternalLinks(False)
+            v.setMinimumHeight(430)
+            self.result_tabs.addTab(v, name)
+        rl.addWidget(self.result_tabs)
+        tb.addWidget(rs)
 
-        r2 = QHBoxLayout()
+        ex = QHBoxLayout()
+        ex.addStretch(1)
         self.copy_btn = QPushButton("Copier le texte")
         self.copy_btn.clicked.connect(lambda: self.result and QGuiApplication.clipboard().setText(self.result.text))
-        self.docx_btn = QPushButton("Exporter en Word (.docx)")
+        self.docx_btn = QPushButton("Exporter en Word")
         self.docx_btn.clicked.connect(lambda: self._export("docx"))
         self.pdf_btn = primary("Exporter en PDF")
         self.pdf_btn.clicked.connect(lambda: self._export("pdf"))
-        r2.addStretch(1)
         for b in (self.copy_btn, self.docx_btn, self.pdf_btn):
-            b.setEnabled(False)
-            r2.addWidget(b)
-        lay.addLayout(r2)
+            ex.addWidget(b)
+        tb.addLayout(ex)
+        lay.addWidget(self.tailor_body)
+        lay.addStretch(1)
         self._reset_tailor_tab()
-        return w
+        return area
 
     def _reset_tailor_tab(self):
         self.result = None
-        self.before_gauge.set_score(self.ats.score if self.ats else None)
-        self.after_gauge.set_score(None)
-        self.nat_gauge.set_score(None)
-        for v in (self.preview, self.diff_view, self.changes_view, self.questions_view, self.alerts_view):
-            v.clear()
-        self.preview.setHtml(f"<p style='color:{MUTED}'>Coche dans l'onglet Analyse les compétences que tu as vraiment, "
-                             "choisis l'intensité, puis clique sur « Générer le CV ajusté ».</p>")
-        for b in (getattr(self, n, None) for n in ("copy_btn", "docx_btn", "pdf_btn")):
-            if b:
-                b.setEnabled(False)
+        self.tailor_body.setVisible(False)
+        if self.ats:
+            self.tailor_status.setText(f"Score actuel : {self.ats.score}/100. {len(self._confirmed())} compétence(s) confirmée(s) à l'étape 3.")
+        else:
+            self.tailor_status.setText("Fais d'abord l'analyse de l'étape 3.")
 
     def _generate(self):
         if not (self.offer and self.ats):
-            QMessageBox.information(self, "Analyse d'abord", "Lance d'abord l'analyse ATS (onglet « L'offre »).")
+            QMessageBox.information(self, "Analyse d'abord", "Lance d'abord l'analyse (étape 2).")
             return
-        self.settings.rewrite_strength = self.strength.currentData()
+        self.settings.rewrite_strength = self.strength.value()
         self.settings.candidate_notes = self.notes.toPlainText()
         self.settings.save()
-        settings = Settings(**{**self.settings.__dict__})
+        import copy
+        settings = copy.deepcopy(self.settings)
         cv = self.cv_text.toPlainText()
         offer, ats, confirmed = self.offer, self.ats, self._confirmed()
         self.gen_btn.setEnabled(False)
+        self._set_busy(True, "Réécriture en cours…")
         self.tailor_status.setText("Démarrage…")
 
         def job(progress):
@@ -404,54 +579,56 @@ class MainWindow(QMainWindow):
 
     def _tailor_done(self, r: TailorResult):
         self.gen_btn.setEnabled(True)
+        self._set_busy(False)
         self.result = r
         lang = self.offer.language
-        self.after_gauge.set_score(r.ats_after.score)
+        self.tailor_body.setVisible(True)
+        delta = r.ats_after.score - r.ats_before.score
+        self.before_gauge.set_score(r.ats_before.score)
+        self.after_gauge.set_score(r.ats_after.score, delta=delta)
         self.nat_gauge.set_score(r.slop.score)
         self.preview.setHtml(cv_html(r.cv, lang))
-        self.diff_view.setHtml(diff_html(self.cv_text.toPlainText(), r.text))
+        self.diff_view.setHtml(
+            f"<p style='color:{GRAPHITE}'>Barré au rouge : retiré. Surligné : ajouté ou reformulé. En gris : inchangé.</p>"
+            + diff_html(self.cv_text.toPlainText(), r.text))
 
-        ch = ["<ul>"]
+        ch = [f"<div style='color:{INK};font-size:10pt'>"]
         for c in r.changes:
-            ch.append(f"<li><b>{_e(c.get('section', ''))}</b> : {_e(c.get('why', ''))}"
-                      + (f"<br><span style='color:{BAD}'>avant :</span> {_e(c.get('before', ''))}" if c.get("before") else "")
-                      + (f"<br><span style='color:{GOOD}'>après :</span> {_e(c.get('after', ''))}" if c.get("after") else "") + "</li>")
-        ch.append("</ul>")
-        ch.append(f"<p style='color:{MUTED}'>" + "<br>".join(_e(x) for x in r.log) + "</p>")
+            ch.append(f"<p style='margin:0 0 12px 0'><b>{_e(c.get('section', ''))}</b><br>{_e(c.get('why', ''))}")
+            if c.get("before"):
+                ch.append(f"<br><span style='color:{RED};text-decoration:line-through'>{_e(c['before'])}</span>")
+            if c.get("after"):
+                ch.append(f"<br><span style='background:{MARKER_SOFT}'>{_e(c['after'])}</span>")
+            ch.append("</p>")
+        ch.append(f"<p style='color:{GRAPHITE}'>" + "<br>".join(_e(x) for x in r.log) + "</p></div>")
         self.changes_view.setHtml("".join(ch))
 
-        q = ["<p>Si la réponse est oui, écris le fait dans « Faits vrais à pouvoir utiliser » puis régénère. Sinon, ignore la question.</p><ol>"]
-        q += [f"<li>{_e(x)}</li>" for x in r.questions]
+        q = [f"<p style='color:{GRAPHITE}'>Si la réponse est oui, écris le fait dans « Faits vrais que l'IA peut utiliser », puis régénère. Sinon, ignore la question.</p><ol>"]
+        q += [f"<li style='margin-bottom:8px'>{_e(x)}</li>" for x in r.questions]
         q.append("</ol>")
         self.questions_view.setHtml("".join(q))
 
         al = []
         if r.fact_alerts:
-            al.append(f"<p><b style='color:{BAD}'>Éléments absents de ton CV d'origine.</b> Vérifie chacun avant d'envoyer : "
-                      "un recruteur peut te poser la question en entretien.</p><ul>")
-            al += [f"<li>{_e(x)}</li>" for x in r.fact_alerts]
+            al.append(f"<p><b style='color:{RED}'>{len(r.fact_alerts)} élément(s) absent(s) de ton CV d'origine.</b> "
+                      "Vérifie chacun avant d'envoyer : le recruteur peut te poser la question en entretien.</p><ul>")
+            al += [f"<li style='margin-bottom:6px'>{_e(x)}</li>" for x in r.fact_alerts]
             al.append("</ul>")
         else:
-            al.append(f"<p style='color:{GOOD}'>Aucun chiffre, nom ou compétence nouveau par rapport à ton CV et à tes notes.</p>")
+            al.append(f"<p style='color:{GREEN}'><b>Aucun ajout non vérifié.</b> Pas de chiffre, de nom ou de compétence absent de ton CV et de tes notes.</p>")
         if r.slop.findings or r.slop.style_notes:
-            al.append("<p><b>Tournures restantes à reprendre à la main :</b></p><ul>")
-            al += [f"<li>« {_e(f.match)} » : {_e(f.reason)}</li>" for f in r.slop.findings]
+            al.append("<p><b>Tournures restantes à reprendre à la main</b></p><ul>")
+            al += [f"<li><span style='color:{RED};text-decoration:line-through'>{_e(f.match)}</span> : {_e(f.reason)}</li>" for f in r.slop.findings]
             al += [f"<li>{_e(n)}</li>" for n in r.slop.style_notes]
             al.append("</ul>")
         self.alerts_view.setHtml("".join(al))
-        if r.fact_alerts:
-            self.result_tabs.setTabText(4, f"À vérifier ({len(r.fact_alerts)})")
-            self.result_tabs.setCurrentIndex(4)
-        else:
-            self.result_tabs.setTabText(4, "À vérifier")
-            self.result_tabs.setCurrentIndex(0)
+        self.result_tabs.setTabText(4, f"À vérifier ({len(r.fact_alerts)})" if r.fact_alerts else "À vérifier")
+        self.result_tabs.setCurrentIndex(4 if r.fact_alerts else 0)
 
-        for b in (self.copy_btn, self.docx_btn, self.pdf_btn):
-            b.setEnabled(True)
-        delta = r.ats_after.score - r.ats_before.score
-        msg = f"Score ATS {r.ats_before.score} → {r.ats_after.score} ({'+' if delta >= 0 else ''}{delta}). Naturel : {r.slop.score}/100."
+        msg = f"Score ATS {r.ats_before.score} → {r.ats_after.score}. Écriture naturelle {r.slop.score}/100."
         self.tailor_status.setText(msg)
         self.statusBar().showMessage(msg)
+        self.nav[3].set_state(f"{r.ats_before.score} → {r.ats_after.score}")
         if self.history_id:
             history.set_tailored(self.history_id, r.ats_after.score, r.cv)
 
@@ -469,59 +646,69 @@ class MainWindow(QMainWindow):
             path += "." + kind
         try:
             (export_docx if kind == "docx" else export_pdf)(self.result.cv, path, self.offer.language)
-            # Relecture du fichier produit : on vérifie qu'un ATS en extrait bien le texte
             check = read_document(path)
             sc = score_cv(check.text, self.offer, check.warnings).score
-            self.statusBar().showMessage(f"Exporté : {path} · relu comme un ATS : {sc}/100")
+            self.statusBar().showMessage(f"Exporté : {path}. Relu comme un ATS : {sc}/100.")
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "Export impossible", str(e))
 
     # ================================================================ historique
     def _build_history_tab(self) -> QWidget:
-        w = QWidget()
-        lay = QHBoxLayout(w)
-        left = QVBoxLayout()
+        area, lay, _ = self._page("Historique", "Tes candidatures analysées, et ce qui revient d'une offre à l'autre.")
+        row = QHBoxLayout()
+        row.setSpacing(16)
+        s, sl = sheet()
         self.hist = QTableWidget(0, 5)
         self.hist.setHorizontalHeaderLabels(["Date", "Poste", "Entreprise", "Avant", "Après"])
         self.hist.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.hist.horizontalHeader().setDefaultAlignment(Qt.AlignLeft)
         self.hist.verticalHeader().setVisible(False)
+        self.hist.setShowGrid(False)
         self.hist.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.hist.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        left.addWidget(self.hist, 1)
-        row = QHBoxLayout()
-        reload_btn = QPushButton("Rouvrir cette offre")
-        reload_btn.clicked.connect(self._reopen_offer)
-        del_btn = QPushButton("Supprimer")
-        del_btn.clicked.connect(self._delete_history)
-        row.addStretch(1)
-        row.addWidget(reload_btn)
-        row.addWidget(del_btn)
-        left.addLayout(row)
-        lay.addLayout(left, 3)
-        gb = QGroupBox("Ce qui te manque le plus souvent")
-        gl = QVBoxLayout(gb)
-        gl.addWidget(hint("Compétences absentes de ton CV, comptées sur toutes les offres analysées. Si l'une revient souvent, "
-                          "c'est peut-être la prochaine chose à apprendre, ou une expérience que ton CV ne met pas en avant."))
-        self.gaps = QListWidget()
-        gl.addWidget(self.gaps)
-        lay.addWidget(gb, 2)
-        return w
+        self.hist.setMinimumHeight(360)
+        sl.addWidget(self.hist, 1)
+        br = QHBoxLayout()
+        br.addStretch(1)
+        reopen = QPushButton("Rouvrir l'offre")
+        reopen.clicked.connect(self._reopen_offer)
+        delete = QPushButton("Supprimer")
+        delete.clicked.connect(self._delete_history)
+        br.addWidget(reopen)
+        br.addWidget(delete)
+        sl.addLayout(br)
+        row.addWidget(s, 3)
+        g, gl = sheet()
+        gl.addWidget(label("Ce qui te manque le plus souvent", "h2"))
+        gl.addWidget(hint("Compté sur toutes les offres analysées. Ce qui revient souvent est à apprendre, ou à mieux montrer dans ton CV."))
+        self.gaps_host = QWidget()
+        self.gaps_flow = FlowLayout(self.gaps_host)
+        gl.addWidget(self.gaps_host)
+        gl.addStretch(1)
+        row.addWidget(g, 2)
+        lay.addLayout(row, 1)
+        return area
 
     def _load_history(self):
         rows = history.all_rows()
         self.hist.setRowCount(len(rows))
         for i, r in enumerate(rows):
-            vals = [r["created"], r["title"] or "", r["company"] or "", str(r["score_before"] or ""), str(r["score_after"] or "–")]
+            vals = [r["created"], r["title"] or "", r["company"] or "", str(r["score_before"] or ""), str(r["score_after"] or "—")]
             for j, v in enumerate(vals):
                 it = QTableWidgetItem(v)
                 if j == 0:
                     it.setData(Qt.UserRole, r["id"])
                 if j in (3, 4) and v.isdigit():
-                    it.setForeground(_qcolor(score_color(int(v))))
+                    it.setForeground(QColor(score_color(int(v))))
                 self.hist.setItem(i, j, it)
-        self.gaps.clear()
-        for label, n in history.missing_skills_stats():
-            self.gaps.addItem(f"{label}  ·  {n} offre(s)")
+        self.hist.resizeColumnToContents(0)
+        self.nav[4].set_state(f"{len(rows)} analyse(s)" if rows else "")
+        self.gaps_flow.clear()
+        stats = history.missing_skills_stats()
+        for lab, n in stats:
+            self.gaps_flow.addWidget(chip(f"{lab}  {n}", "gap", tooltip=f"Absent de ton CV pour {n} offre(s)"))
+        if not stats:
+            self.gaps_flow.addWidget(hint("Apparaîtra après ta première analyse."))
 
     def _selected_history_id(self) -> int | None:
         rows = self.hist.selectionModel().selectedRows()
@@ -531,15 +718,11 @@ class MainWindow(QMainWindow):
         rid = self._selected_history_id()
         r = history.get(rid) if rid else None
         if not r:
+            self.statusBar().showMessage("Sélectionne d'abord une ligne.")
             return
         self.offer_text.setPlainText(r["offer_text"] or "")
         self.tabs.setCurrentIndex(1)
-        if r.get("tailored_cv"):
-            try:
-                cv = json.loads(r["tailored_cv"])
-                self.statusBar().showMessage(f"Offre rouverte. Le CV ajusté de l'époque pour {cv.get('name', '')} est conservé dans l'historique ; relance l'analyse pour le régénérer.")
-            except Exception:
-                pass
+        self.statusBar().showMessage("Offre rouverte. Clique sur « Analyser mon CV » pour la reprendre.")
 
     def _delete_history(self):
         rid = self._selected_history_id()
@@ -553,15 +736,15 @@ class MainWindow(QMainWindow):
             self._update_engine_label()
 
     def _update_engine_label(self):
-        s = self.settings
-        self.engine_lbl.setText(f"Moteur : {s.label}")
+        self.engine_lbl.setText(f"Moteur : {self.settings.label}")
 
     def _error(self, msg: str):
         self.analyze_btn.setEnabled(True)
         self.gen_btn.setEnabled(True)
+        self._set_busy(False)
         self.tailor_status.setText("")
-        self.statusBar().showMessage("Erreur.")
-        QMessageBox.warning(self, "Oups", msg)
+        self.statusBar().showMessage("L'opération n'a pas abouti.")
+        QMessageBox.warning(self, "L'opération n'a pas abouti", msg)
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
@@ -582,13 +765,4 @@ class MainWindow(QMainWindow):
             break
 
 
-def _e(s) -> str:
-    import html
-
-    return html.escape(str(s))
-
-
-def _qcolor(hex_: str):
-    from PySide6.QtGui import QColor
-
-    return QColor(hex_)
+_unused = (MARKER, PEN, Banner)

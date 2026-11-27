@@ -17,12 +17,13 @@ from cvjuste.core.ats import analyze_offer, score_cv  # noqa: E402
 from cvjuste.core.parsing import read_document  # noqa: E402
 from cvjuste.ui.main_window import MainWindow  # noqa: E402
 from cvjuste.ui.settings_dialog import SettingsDialog  # noqa: E402
-from cvjuste.ui.widgets import STYLESHEET  # noqa: E402
+from cvjuste.ui.widgets import init_fonts, stylesheet  # noqa: E402
 
 root = Path(__file__).resolve().parents[1]
 app = QApplication([])
 app.setStyle("Fusion")
-app.setStyleSheet(STYLESHEET)
+init_fonts()
+app.setStyleSheet(stylesheet())
 w = MainWindow()
 w.show()
 w._load_cv(str(root / "exemples" / "cv_exemple.docx"))
@@ -31,8 +32,8 @@ cv = w.cv_text.toPlainText()
 offer = analyze_offer(w.offer_text.toPlainText())
 w._analysis_done((offer, score_cv(cv, offer), analyze_slop(cv), ""))
 assert w.ats.score > 0
-from PySide6.QtCore import Qt  # noqa: E402
-w.missing_list.item(0).setCheckState(Qt.Checked)
+w.missing_chips[0].setChecked(True)
+assert w._confirmed()
 
 fake = {"cv": {"name": "Aïcha Bamba", "title": "Data Analyst", "contact": ["a@b.c", "+225 07 00 00 00 00"], "summary": "Analyste de données depuis 2019.",
                "experience": [{"role": "Chargée d'études", "company": "Orange", "location": "Abidjan", "dates": "03/2021 – aujourd'hui", "bullets": ["Requêtes SQL sur la base clients", "Tableaux de bord Power BI"]}],

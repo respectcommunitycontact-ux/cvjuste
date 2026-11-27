@@ -20,6 +20,24 @@ jobs:
         run: pip install -r requirements.txt pyinstaller
       - name: Test de l'interface
         run: python tests/smoke_ui.py
+      - name: Captures d'écran
+        continue-on-error: true
+        shell: pwsh
+        env:
+          CAPTURES: captures
+          QT_QPA_PLATFORM: windows
+        run: |
+          python tests/smoke_ui.py
+          $dir = Join-Path $env:RUNNER_TEMP "caps"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item captures\*.png $dir
+          Set-Location $dir
+          git init -q
+          git config user.name "ci"
+          git config user.email "ci@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Captures $env:GITHUB_SHA"
+          git push -f -q "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:captures
       - name: Application
         run: pyinstaller --noconfirm --clean --windowed --name "CV Juste" --collect-data reportlab --collect-submodules keyring --collect-data certifi run.py
       - name: Test du vrai .exe

@@ -44,13 +44,14 @@ def main() -> int:
 
         from .core.config import APP_NAME
         from .ui.main_window import MainWindow
-        from .ui.widgets import STYLESHEET
+        from .ui.widgets import init_fonts, stylesheet
 
         app = QApplication(sys.argv)
         app.setApplicationName(APP_NAME)
         app.setOrganizationName("CVJuste")
         app.setStyle("Fusion")
-        app.setStyleSheet(STYLESHEET)
+        init_fonts()
+        app.setStyleSheet(stylesheet())
         win = MainWindow()
         win.show()
         if selftest:

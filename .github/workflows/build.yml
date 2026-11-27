@@ -65,10 +65,18 @@ jobs:
         with:
           name: CV-Juste-macOS
           path: CV-Juste-macOS.dmg
+      - name: Ajout à la page de téléchargement
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 40); do
+            if gh release upload "v1.0.${{ github.run_number }}" CV-Juste-macOS.dmg --clobber --repo "${{ github.repository }}"; then exit 0; fi
+            sleep 30
+          done
+          echo "Page de téléchargement introuvable, le .dmg reste dans les artefacts"
 
   publication:
-    needs: [windows, macos]
-    if: always() && needs.windows.result == 'success'
+    needs: [windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -78,7 +86,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          files=$(ls art/*/CV-Juste-Setup.exe art/*/CV-Juste-macOS.dmg 2>/dev/null)
+          files=$(ls art/*/CV-Juste-Setup.exe 2>/dev/null || true)
           gh release create "v1.0.${{ github.run_number }}" $files \
             --repo "${{ github.repository }}" \
             --title "CV Juste 1.0.${{ github.run_number }}" \

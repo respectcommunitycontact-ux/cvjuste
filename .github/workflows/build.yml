@@ -47,6 +47,7 @@ jobs:
 
   macos:
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -67,6 +68,7 @@ jobs:
 
   publication:
     needs: [windows, macos]
+    if: always() && needs.windows.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -76,9 +78,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v1.0.${{ github.run_number }}" \
-            art/CV-Juste-Setup-Windows/CV-Juste-Setup.exe \
-            art/CV-Juste-macOS/CV-Juste-macOS.dmg \
+          files=$(ls art/*/CV-Juste-Setup.exe art/*/CV-Juste-macOS.dmg 2>/dev/null)
+          gh release create "v1.0.${{ github.run_number }}" $files \
             --repo "${{ github.repository }}" \
             --title "CV Juste 1.0.${{ github.run_number }}" \
             --notes "Windows : télécharge CV-Juste-Setup.exe et lance-le. Mac : ouvre CV-Juste-macOS.dmg et glisse l'app dans Applications (clic droit > Ouvrir au premier lancement)." \

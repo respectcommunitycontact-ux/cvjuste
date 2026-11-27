@@ -22,6 +22,20 @@ jobs:
         run: python tests/smoke_ui.py
       - name: Application
         run: pyinstaller --noconfirm --clean --windowed --name "CV Juste" --collect-data reportlab --collect-submodules keyring --collect-data certifi run.py
+      - name: Test du vrai .exe
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $ok = Join-Path $env:APPDATA "CVJuste\selftest_ok.txt"
+          Remove-Item $ok -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath "dist\CV Juste\CV Juste.exe" -ArgumentList "--selftest" -PassThru
+          Wait-Process -Id $p.Id -Timeout 90 -ErrorAction SilentlyContinue
+          if (-not (Test-Path $ok)) {
+            Get-Content (Join-Path $env:APPDATA "CVJuste\erreur.log") -ErrorAction SilentlyContinue
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            throw "L'executable ne demarre pas"
+          }
+          Write-Host "Le .exe demarre correctement"
       - name: Installateur
         run: |
           choco install innosetup --no-progress -y

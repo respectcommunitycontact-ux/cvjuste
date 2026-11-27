@@ -2,7 +2,11 @@ name: Compiler CV Juste
 
 on:
   push:
+    branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   windows:
@@ -14,6 +18,8 @@ jobs:
           python-version: "3.12"
       - name: Dépendances
         run: pip install -r requirements.txt pyinstaller
+      - name: Test de l'interface
+        run: python tests/smoke_ui.py
       - name: Application
         run: pyinstaller --noconfirm --clean --windowed --name "CV Juste" --collect-data reportlab --collect-submodules keyring --collect-data certifi run.py
       - name: Installateur
@@ -34,6 +40,8 @@ jobs:
           python-version: "3.12"
       - name: Dépendances
         run: pip install -r requirements.txt pyinstaller
+      - name: Test de l'interface
+        run: python tests/smoke_ui.py
       - name: Application
         run: pyinstaller --noconfirm --clean --windowed --name "CV Juste" --osx-bundle-identifier com.cvjuste.app --collect-data reportlab --collect-submodules keyring --collect-data certifi run.py
       - name: Image disque
@@ -42,3 +50,22 @@ jobs:
         with:
           name: CV-Juste-macOS
           path: CV-Juste-macOS.dmg
+
+  publication:
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: art
+      - name: Page de téléchargement
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v1.0.${{ github.run_number }}" \
+            art/CV-Juste-Setup-Windows/CV-Juste-Setup.exe \
+            art/CV-Juste-macOS/CV-Juste-macOS.dmg \
+            --repo "${{ github.repository }}" \
+            --title "CV Juste 1.0.${{ github.run_number }}" \
+            --notes "Windows : télécharge CV-Juste-Setup.exe et lance-le. Mac : ouvre CV-Juste-macOS.dmg et glisse l'app dans Applications (clic droit > Ouvrir au premier lancement)." \
+            --latest

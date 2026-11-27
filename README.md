@@ -53,6 +53,9 @@ Chaque système doit être compilé sur lui-même : on ne peut pas créer le `.e
 
 ## Choisir le moteur d'IA (Réglages)
 
+Fournisseurs disponibles : **Claude**, **OpenAI (ChatGPT)**, **Google Gemini**, **Mistral**, **DeepSeek**, **OpenRouter** (une clé pour des centaines de modèles), **Groq**, **Ollama** (local) et tout **serveur compatible OpenAI** (LM Studio, vLLM…). Choisis le fournisseur, colle ta clé, puis clique sur « Lister les modèles » pour voir ceux de ton compte. Chaque clé est gardée séparément dans le trousseau du système.
+
+
 **API Claude** : meilleure qualité d'écriture. Crée une clé sur [console.anthropic.com](https://console.anthropic.com), colle-la dans Réglages. Elle est rangée dans le trousseau du système (Gestionnaire d'identification sous Windows, Trousseau sous macOS). Une réécriture coûte en général quelques centimes avec Sonnet.
 
 **Ollama (local, gratuit)** : installe [Ollama](https://ollama.com), puis un modèle, par exemple :

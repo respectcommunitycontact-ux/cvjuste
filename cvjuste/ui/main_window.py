@@ -554,7 +554,7 @@ class MainWindow(QMainWindow):
 
     def _update_engine_label(self):
         s = self.settings
-        self.engine_lbl.setText(f"Moteur : Claude ({s.claude_model})" if s.provider == "claude" else f"Moteur : Ollama ({s.ollama_model})")
+        self.engine_lbl.setText(f"Moteur : {s.label}")
 
     def _error(self, msg: str):
         self.analyze_btn.setEnabled(True)

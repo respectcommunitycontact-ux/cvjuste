@@ -45,7 +45,11 @@ w._tailor_done(r)
 for i in range(w.tabs.count()):
     w.tabs.setCurrentIndex(i)
     app.processEvents()
-SettingsDialog(w.settings, w.runner, w)._collect()
+d = SettingsDialog(w.settings, w.runner, w)
+for pid in ("openai", "gemini", "mistral", "ollama", "custom", "claude"):
+    d.provider.setCurrentIndex(d.provider.findData(pid))
+    app.processEvents()
+assert d._collect().provider == "claude"
 out = Path(tempfile.mkdtemp())
 from cvjuste.core.export import export_docx, export_pdf  # noqa: E402
 export_docx(r.cv, out / "cv.docx")
